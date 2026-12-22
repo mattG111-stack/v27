@@ -96,6 +96,12 @@ export default function TermsPage() {
         .
       </P>
 
+      <P>
+        We use a first-party cookie for up to 30 days to remember which website
+        or campaign brought you here. We save the source category and visit time
+        with your offer request or message to measure referrals.
+      </P>
+
       <H2>7. General</H2>
       <P>
         These terms are governed by New Zealand law and don&apos;t limit any

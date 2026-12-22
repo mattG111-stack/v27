@@ -1,11 +1,12 @@
 import { NextRequest, NextResponse } from "next/server";
 import fs from "node:fs/promises";
+import { randomUUID } from "node:crypto";
 import path from "node:path";
-import { countRecentLeads, saveLead, recordEvent } from "@/lib/db";
+import { countRecentLeads, hasSavedOffer, saveLead, recordEvent } from "@/lib/db";
 import { checkLead } from "@/lib/validate";
 import { sendLeadEmail } from "@/lib/email";
 import { sendPushToAll } from "@/lib/push";
-import { SESSION_COOKIE } from "@/app/api/track/route";
+import { readReferral, REFERRAL_COOKIE, SESSION_COOKIE, sourceLabel } from "@/lib/referral";
 import type { Vehicle } from "@/lib/content";
 
 /**
@@ -45,14 +46,13 @@ export async function POST(req: NextRequest) {
       offerDealer: string;
     };
 
-    const leadId = `lead_${Date.now().toString(36)}${Math.random().toString(36).slice(2, 6)}`;
     const sessionId = req.cookies.get(SESSION_COOKIE)?.value ?? "unknown";
 
     // Bot trap: the hidden "website" field is never filled by humans.
     // Pretend success so bots don't learn they were caught.
     if (typeof form.get("website") === "string" && form.get("website")) {
       console.log("[spam] bot-trap tripped — discarding submission");
-      return NextResponse.json({ ok: true, leadId });
+      return NextResponse.json({ ok: true });
     }
 
     // Junk check — same rules as the form, so bypassing the UI won't help.
@@ -61,15 +61,26 @@ export async function POST(req: NextRequest) {
       return NextResponse.json({ error: problem }, { status: 400 });
     }
 
-    // Rate limit: max 3 submissions per hour per session. Silently discard
-    // beyond that (genuine sellers never hit this; scripts do).
-    if (sessionId !== "unknown" && countRecentLeads(sessionId, 1) >= 3) {
-      console.log("[spam] rate limit hit — discarding submission", sessionId);
+    const key = form.get("requestId");
+    const validKey = typeof key === "string" &&
+      /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/.test(key);
+    const leadId = `lead_${validKey ? key : randomUUID()}`;
+    if (validKey && hasSavedOffer(leadId, sessionId)) {
       return NextResponse.json({ ok: true, leadId });
     }
 
+    // A rate-limited request must not show a confirmation or count as a conversion.
+    if (sessionId !== "unknown" && countRecentLeads(sessionId, 1) >= 3) {
+      return NextResponse.json(
+        { error: "Too many requests. Please wait an hour or use the contact form." },
+        { status: 429 },
+      );
+    }
+
     // 1. Persist the lead first — it must survive email/storage hiccups.
+    const referral = readReferral(req.cookies.get(REFERRAL_COOKIE)?.value);
     saveLead({
+      referral,
       id: leadId,
       sessionId,
       plate: lead.plate ?? "",
@@ -83,14 +94,19 @@ export async function POST(req: NextRequest) {
     const uploadDir = path.join(process.cwd(), "data", "uploads", leadId);
     const attachments: { filename: string; content: Buffer }[] = [];
     let photoCount = 0;
-    for (const [field, value] of form.entries()) {
-      if (!(value instanceof File)) continue;
-      if (field.startsWith("photo_")) photoCount++;
-      const safeName = `${field}__${value.name.replace(/[^\w.\-]/g, "_")}`;
-      const buf = Buffer.from(await value.arrayBuffer());
-      await fs.mkdir(uploadDir, { recursive: true });
-      await fs.writeFile(path.join(uploadDir, safeName), buf);
-      attachments.push({ filename: safeName, content: buf });
+    // Once saved, an attachment failure must not invite a duplicate submission.
+    try {
+      for (const [field, value] of form.entries()) {
+        if (!(value instanceof File)) continue;
+        if (field.startsWith("photo_")) photoCount++;
+        const safeName = `${field}__${value.name.replace(/[^\w.\-]/g, "_")}`;
+        const buf = Buffer.from(await value.arrayBuffer());
+        await fs.mkdir(uploadDir, { recursive: true });
+        await fs.writeFile(path.join(uploadDir, safeName), buf);
+        attachments.push({ filename: safeName, content: buf });
+      }
+    } catch (err) {
+      console.error("Lead attachment failed (lead is saved):", leadId, err);
     }
 
     // 3. Email the inquiry (no-op with a log until SMTP is configured).
@@ -98,6 +114,7 @@ export async function POST(req: NextRequest) {
     try {
       emailed = await sendLeadEmail({
         leadId,
+        sourceLabel: sourceLabel(referral.source),
         plate: lead.plate ?? "",
         vehicle: lead.vehicle,
         name: lead.name ?? "",
@@ -114,7 +131,11 @@ export async function POST(req: NextRequest) {
     }
 
     // 4. Funnel analytics.
-    recordEvent(sessionId, "submitted");
+    try {
+      recordEvent(sessionId, "submitted");
+    } catch (err) {
+      console.error("Lead analytics failed (lead is saved):", leadId, err);
+    }
 
     // 5. Push notification to the team (fire-and-forget).
     const v = lead.vehicle;

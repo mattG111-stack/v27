@@ -5,8 +5,7 @@ export type FunnelEvent =
   | "flow_started"
   | "vehicle_confirmed"
   | "contact_completed"
-  | "offer_step_completed"
-  | "submitted";
+  | "offer_step_completed";
 
 const sent = new Set<FunnelEvent>();
 

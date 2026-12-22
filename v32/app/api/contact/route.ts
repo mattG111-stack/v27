@@ -1,4 +1,5 @@
 import { NextRequest, NextResponse } from "next/server";
+import { readReferral, REFERRAL_COOKIE } from "@/lib/referral";
 import { saveMessage } from "@/lib/db";
 import { sendPushToAll } from "@/lib/push";
 import { checkEmail, checkName, checkNzMobile } from "@/lib/validate";
@@ -45,7 +46,8 @@ export async function POST(req: NextRequest) {
     );
   }
 
-  saveMessage(name.slice(0, 80), contact.slice(0, 120), message);
+  const referral = readReferral(req.cookies.get(REFERRAL_COOKIE)?.value);
+  saveMessage(name.slice(0, 80), contact.slice(0, 120), message, referral);
 
   sendPushToAll({
     title: `💬 New message — ${name}`,

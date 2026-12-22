@@ -103,6 +103,8 @@ export default function OfferFlow({
   const [offerDealer, setOfferDealer] = useState("");
   const [offerFile, setOfferFile] = useState<File | null>(null);
   const [photos, setPhotos] = useState<Record<string, PhotoEntry>>({});
+  const requestId = useRef<string | null>(null);
+  const [submitError, setSubmitError] = useState("");
   const [submitting, setSubmitting] = useState(false);
   const photosRef = useRef(photos);
   photosRef.current = photos;
@@ -193,8 +195,12 @@ export default function OfferFlow({
   const finish = async () => {
     if (submitting) return;
     setSubmitting(true);
+    setSubmitError("");
     try {
       const fd = new FormData();
+      // Reuse the key if the server saved the offer but the response was lost.
+      requestId.current ??= window.crypto.randomUUID?.() ?? null;
+      if (requestId.current) fd.append("requestId", requestId.current);
       fd.append(
         "lead",
         JSON.stringify({
@@ -213,15 +219,22 @@ export default function OfferFlow({
       for (const [id, p] of Object.entries(photos)) {
         fd.append(`photo_${id}`, p.file);
       }
-      await fetch("/api/submit-offer", { method: "POST", body: fd });
-      onLeadSubmitted({ name, phone, email });
-      fireLeadConversion(); // Meta/Google conversion for ad optimisation
+      const response = await fetch("/api/submit-offer", { method: "POST", body: fd });
+      const result = await response.json();
+      if (!response.ok || result?.ok !== true || !result.leadId) {
+        setSubmitError(typeof result?.error === "string" && response.status < 500
+          ? result.error : "We couldn’t confirm your request. Please try again.");
+        return;
+      }
     } catch {
-      // The lead is the priority — don't strand the seller on a network blip.
+      setSubmitError("We couldn’t confirm your request. Check your connection and try again.");
+      return;
     } finally {
       setSubmitting(false);
-      go(4);
     }
+    onLeadSubmitted({ name, phone, email });
+    go(4);
+    fireLeadConversion();
   };
 
   const setVeh = (k: keyof Vehicle, v: string) =>
@@ -582,6 +595,7 @@ export default function OfferFlow({
             </span>
             <button
               onClick={finish}
+              disabled={submitting}
               className="text-[14px] text-accent font-semibold bg-transparent border-none cursor-pointer"
             >
               Skip for now →
@@ -623,6 +637,7 @@ export default function OfferFlow({
               );
             })}
           </div>
+          {submitError && <p role="alert" className="text-error font-semibold">{submitError}</p>}
           <button onClick={finish} className={primaryBtnCls} disabled={submitting}>
             {submitting ? "Sending…" : "Get my offer"}
           </button>

@@ -12,7 +12,8 @@ import { getAdminSession, isAdmin } from "@/lib/auth";
 import { getCarJamKey } from "@/lib/carjam";
 import { signFile } from "@/lib/sign";
 import SalesChart from "@/components/SalesChart";
-import { getDashboardStats, getDealTally, getMonthlySales, getSetting, listMessages, listReviews, listUsers } from "@/lib/db";
+import { sourceLabel } from "@/lib/referral";
+import { getApexReferrals, getDashboardStats, getDealTally, getMonthlySales, getSetting, listMessages, listReviews, listUsers } from "@/lib/db";
 
 export const dynamic = "force-dynamic";
 
@@ -25,18 +26,23 @@ const PERIODS = [
 export default async function AdminPage({
   searchParams,
 }: {
-  searchParams: Promise<{ days?: string; tally?: string }>;
+  searchParams: Promise<{ days?: string; tally?: string; source?: string }>;
 }) {
-  const { days: daysParam, tally: tallyParam } = await searchParams;
+  const { days: daysParam, tally: tallyParam, source } = await searchParams;
   const tallyPeriod = tallyParam === "month" ? "month" : "all";
   const days =
     daysParam === "all" ? null : Number(daysParam) > 0 ? Number(daysParam) : 30;
   const session = await getAdminSession();
   if (!session) redirect("/admin/login");
-  const stats = getDashboardStats(days);
   const tally = getDealTally(tallyPeriod);
   const isOwner = session?.isOwner ?? false;
   const admin = session ? isAdmin(session) : false;
+  const apexOnly = admin && source === "apexhub";
+  const stats = getDashboardStats(days, apexOnly);
+  const referrals = admin ? getApexReferrals(days) : null;
+  const rangeLabel = days === null ? "All time" : `Last ${days} days`;
+  const dashboardUrl = (period: number | null, onlyApex: boolean, tally = tallyPeriod) =>
+    `/admin?days=${period ?? "all"}&tally=${tally}${onlyApex ? "&source=apexhub" : ""}`;
   // Buyers only ever see the deals assigned to them.
   const visibleLeads = admin
     ? stats.leads
@@ -50,11 +56,11 @@ export default async function AdminPage({
   return (
     <div className="min-h-screen bg-alt">
       <header className="sticky top-0 z-30 bg-white/90 backdrop-blur-[12px] border-b border-hairline">
-        <div className="max-w-[1120px] mx-auto px-6 h-[66px] flex items-center justify-between">
+        <div className="max-w-[1120px] mx-auto px-5 sm:px-6 min-h-[66px] py-2 flex flex-wrap gap-y-2 items-center justify-between">
           <Link href="/" className="no-underline">
             <Logo size={36} />
           </Link>
-          <span className="flex items-center gap-3 sm:gap-4">
+          <span className="ml-auto flex items-center gap-3 sm:gap-4">
             <span className="hidden sm:inline text-[13px] font-bold tracking-[.1em] uppercase text-muted">
               {session ? session.name : "Admin"}
             </span>
@@ -70,14 +76,14 @@ export default async function AdminPage({
           <h1 className="font-display font-extrabold text-[clamp(26px,4vw,36px)] tracking-[-.02em] text-ink-2 m-0">
             How sellers are converting
           </h1>
-          <div className="flex gap-2">
+          <div className="flex flex-wrap gap-2">
             {PERIODS.map((p) => {
               const active =
                 p.days === days || (p.days === null && days === null);
               return (
                 <Link
                   key={p.label}
-                  href={p.days === null ? "/admin?days=all" : `/admin?days=${p.days}`}
+                  href={dashboardUrl(p.days, apexOnly)}
                   className={`px-4 py-2 rounded-full text-[13.5px] font-semibold no-underline border-[1.5px] ${
                     active
                       ? "border-accent bg-[#E7EEFE] text-accent"
@@ -91,19 +97,56 @@ export default async function AdminPage({
           </div>
         </div>
 
+        {referrals && (
+          <section className="bg-white border border-line rounded-[22px] p-6 sm:p-7 mb-6">
+            <div className="flex flex-wrap items-center justify-between gap-3">
+              <div>
+                <p className="text-muted text-[12px] font-bold uppercase tracking-[.09em] m-0">{rangeLabel}</p>
+                <h2 className="font-display font-extrabold text-[23px] tracking-[-.02em] text-ink-2 m-0">
+                  Apex Hub referrals
+                </h2>
+              </div>
+              <Link href={dashboardUrl(days, !apexOnly)}
+                    className="bg-accent text-white font-bold text-[14px] px-5 py-3 rounded-full no-underline">
+                {apexOnly ? "Show all sources" : "Show Apex leads and messages"}
+              </Link>
+            </div>
+            {referrals.offers + referrals.messages > 0 ? (
+              <dl className="grid grid-cols-3 gap-3 my-5">
+                {[
+                  ["Offer requests", referrals.offers],
+                  ["Contact messages", referrals.messages],
+                  ["Cars bought", referrals.bought],
+                ].map(([label, value]) => (
+                  <div key={label} className="flex flex-col-reverse justify-end">
+                    <dt className="text-[13px] text-body-2 font-semibold">{label}</dt>
+                    <dd className="font-display text-[30px] font-extrabold text-ink-2 m-0">{value.toLocaleString()}</dd>
+                  </div>
+                ))}
+              </dl>
+            ) : (
+              <p className="text-[15px] text-body-2">No saved offers or messages attributed to Apex Hub in this period.</p>
+            )}
+            <p className="text-[13px] text-muted m-0">
+              Each saved request counts once. We credit the last referral or campaign on the seller’s browser within 30 days.
+              Cars bought come from these offers.
+            </p>
+          </section>
+        )}
+
         {/* Leads — one line each: vehicle details, contacts, photos */}
         <div className="bg-white border border-line rounded-[22px] p-7 mb-8">
           <div className="flex flex-wrap items-baseline justify-between gap-2 mb-4">
             <h2 className="font-display font-extrabold text-[20px] text-ink-2 m-0 tracking-[-.01em]">
-              Leads
+              {apexOnly ? `Apex Hub leads · ${rangeLabel}` : "Leads"}
             </h2>
             <span className="text-[13px] text-muted font-medium">
-              {visibleLeads.length.toLocaleString()} total · newest first
+              {visibleLeads.length.toLocaleString()} shown · newest first{!apexOnly && " · all time"}
             </span>
           </div>
           {visibleLeads.length === 0 ? (
             <p className="text-body-2 text-[14.5px] m-0">
-              {admin
+              {apexOnly ? "No Apex Hub offer requests in this period." : admin
                 ? "No leads yet — they'll show here (and land in your inbox) as soon as someone completes the flow."
                 : "No deals assigned to you yet — your admin assigns deals from each lead's page."}
             </p>
@@ -156,7 +199,12 @@ export default async function AdminPage({
                             View →
                           </Link>
                         </td>
-                        <td className="py-3 pr-4 text-body-2">{l.createdAt}</td>
+                        <td className="py-3 pr-4 text-body-2">
+                          {l.createdAt}
+                          {admin && <div className={l.referral?.startsWith("apex_") ? "text-accent font-bold text-[13px]" : "text-muted text-[13px]"}>
+                            {sourceLabel(l.referral)}
+                          </div>}
+                        </td>
                         <td className="py-3 pr-4">
                           <Link
                             href={`/admin/lead/${l.id}`}
@@ -291,7 +339,9 @@ export default async function AdminPage({
         </div>
 
         {/* Contact messages — admins only */}
-        {admin && <MessagesList initialMessages={listMessages()} />}
+        {admin && <MessagesList key={dashboardUrl(days, apexOnly)}
+          initialMessages={listMessages(days, apexOnly)} apexOnly={apexOnly} />}
+        {apexOnly && <h2 className="font-display font-bold text-ink-2">Site totals · All sources</h2>}
 
         {/* Deal tally (all-time) — hidden from buyers */}
         {admin && (
@@ -309,7 +359,7 @@ export default async function AdminPage({
               ).map(([label, val]) => (
                 <Link
                   key={val}
-                  href={`/admin?days=${daysParam ?? 30}&tally=${val}`}
+                  href={dashboardUrl(days, apexOnly, val)}
                   className={`px-4 py-[7px] rounded-full text-[12.5px] font-semibold no-underline border-[1.5px] ${
                     tallyPeriod === val
                       ? "border-accent bg-[#E7EEFE] text-accent"

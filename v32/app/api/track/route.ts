@@ -1,8 +1,7 @@
 import { NextRequest, NextResponse } from "next/server";
 import { randomUUID } from "node:crypto";
 import { recordEvent } from "@/lib/db";
-
-export const SESSION_COOKIE = "tmc_sid";
+import { SESSION_COOKIE } from "@/lib/referral";
 
 /**
  * POST /api/track  { event: "visit" | "flow_started" | ... }
@@ -25,7 +24,8 @@ export async function POST(req: NextRequest) {
   if (!sid) sid = randomUUID();
 
   try {
-    recordEvent(sid, event);
+    // Only the server can record a saved offer.
+    if (event !== "submitted") recordEvent(sid, event);
   } catch (err) {
     console.error("track error:", err);
   }

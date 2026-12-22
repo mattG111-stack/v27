@@ -1,3 +1,4 @@
+import { apexSources, type Referral } from "@/lib/referral";
 import { DatabaseSync } from "node:sqlite";
 import fs from "node:fs";
 import path from "node:path";
@@ -52,6 +53,13 @@ function getDb(): DatabaseSync {
       payload TEXT NOT NULL,
       created_at TEXT NOT NULL DEFAULT (datetime('now'))
     );
+    CREATE TABLE IF NOT EXISTS messages (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      name TEXT NOT NULL,
+      contact TEXT NOT NULL,
+      message TEXT NOT NULL,
+      created_at TEXT NOT NULL DEFAULT (datetime('now'))
+    );
     CREATE TABLE IF NOT EXISTS users (
       id INTEGER PRIMARY KEY AUTOINCREMENT,
       name TEXT NOT NULL,
@@ -67,6 +75,15 @@ function getDb(): DatabaseSync {
       expires_at TEXT NOT NULL
     );
   `);
+  // Older records keep NULL. The browser can only supply evidence going forward.
+  for (const table of ["leads", "messages"]) {
+    const fields = db.prepare(`PRAGMA table_info(${table})`).all();
+    for (const field of ["referral", "referred_at"]) {
+      if (!fields.some(col => col.name === field)) {
+        db.exec(`ALTER TABLE ${table} ADD COLUMN ${field} TEXT`);
+      }
+    }
+  }
   // Deal-tracking columns (added later; safe to re-run).
   for (const col of [
     "status TEXT NOT NULL DEFAULT 'new'",
@@ -118,6 +135,10 @@ export function recordEvent(sessionId: string, event: string) {
     .run(sessionId, event);
 }
 
+export function hasSavedOffer(id: string, sessionId: string): boolean {
+  return !!getDb().prepare("SELECT 1 FROM leads WHERE id = ? AND session_id = ?").get(id, sessionId);
+}
+
 export function saveLead(lead: {
   id: string;
   sessionId: string;
@@ -126,11 +147,12 @@ export function saveLead(lead: {
   phone: string;
   email: string;
   payload: unknown;
+  referral: Referral;
 }) {
   getDb()
     .prepare(
-      `INSERT INTO leads (id, session_id, plate, name, phone, email, payload)
-       VALUES (?, ?, ?, ?, ?, ?, ?)`,
+      `INSERT INTO leads (id, session_id, plate, name, phone, email, payload, referral, referred_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
     )
     .run(
       lead.id,
@@ -140,6 +162,8 @@ export function saveLead(lead: {
       lead.phone,
       lead.email,
       JSON.stringify(lead.payload),
+      lead.referral.source,
+      lead.referral.referredAt,
     );
 }
 
@@ -154,6 +178,8 @@ export type FunnelRow = {
 };
 
 export type LeadRow = {
+  referral: string | null;
+  referredAt: string | null;
   id: string;
   plate: string;
   name: string;
@@ -193,6 +219,8 @@ export type DashboardStats = {
 const IMAGE_EXT = /\.(jpe?g|png|gif|webp|heic|heif|avif)$/i;
 
 type RawLeadRow = {
+  referral: string | null;
+  referredAt: string | null;
   id: string;
   plate: string;
   name: string;
@@ -216,6 +244,8 @@ function mapLeadRow(l: RawLeadRow): LeadRow {
   }
   return {
     id: l.id,
+    referral: l.referral,
+    referredAt: l.referredAt,
     plate: l.plate,
     name: l.name,
     phone: l.phone,
@@ -241,6 +271,7 @@ export function getLead(id: string): LeadRow | null {
   const row = getDb()
     .prepare(
       `SELECT id, plate, name, phone, email, payload, created_at AS createdAt,
+              referral, referred_at AS referredAt,
               status, paid_amount AS paidAmount, sold_amount AS soldAmount, sold_to AS soldTo,
               assigned_to AS assignedTo
        FROM leads WHERE id = ?`,
@@ -263,7 +294,26 @@ function listLeadFiles(leadId: string): LeadRow["files"] {
   }
 }
 
-export function getDashboardStats(sinceDays: number | null): DashboardStats {
+// Filter before the inbox limits. Counts cover every saved submission, including
+// repeat requests, independent of client analytics and the inbox display caps.
+function referralFilter(days: number | null) {
+  return {
+    sql: `WHERE referral IN (${apexSources.map(() => "?").join(",")})
+            AND (? IS NULL OR created_at >= datetime('now', ?))`,
+    args: [...apexSources, days, days ? `-${days} days` : null],
+  };
+}
+
+export function getApexReferrals(days: number | null) {
+  const { sql, args } = referralFilter(days);
+  return getDb().prepare(`
+    SELECT COUNT(*) AS offers, COUNT(*) FILTER (WHERE status = 'bought') AS bought,
+           (SELECT COUNT(*) FROM messages ${sql}) AS messages
+    FROM leads ${sql}
+  `).get(...args, ...args) as { offers: number; bought: number; messages: number };
+}
+
+export function getDashboardStats(sinceDays: number | null, apexOnly = false): DashboardStats {
   const d = getDb();
   const where = sinceDays
     ? `AND created_at >= datetime('now', '-${Math.floor(sinceDays)} days')`
@@ -309,14 +359,16 @@ export function getDashboardStats(sinceDays: number | null): DashboardStats {
 
   // Every lead, newest first (capped at 500 rows to keep the page snappy —
   // raise or paginate if volume ever warrants it).
+  const filter = apexOnly ? referralFilter(sinceDays) : { sql: "", args: [] };
   const leadRows = d
     .prepare(
       `SELECT id, plate, name, phone, email, payload, created_at AS createdAt,
+              referral, referred_at AS referredAt,
               status, paid_amount AS paidAmount, sold_amount AS soldAmount, sold_to AS soldTo,
               assigned_to AS assignedTo
-       FROM leads ORDER BY created_at DESC LIMIT 500`,
+       FROM leads ${filter.sql} ORDER BY created_at DESC LIMIT 500`,
     )
-    .all() as RawLeadRow[];
+    .all(...filter.args) as RawLeadRow[];
 
   const leads: LeadRow[] = leadRows.map(mapLeadRow);
 
@@ -602,6 +654,8 @@ export function assignLead(id: string, email: string | null) {
 /* ── Contact messages (from the site's Contact us form) ── */
 
 export type ContactMessage = {
+  referral: string | null;
+  referredAt: string | null;
   id: number;
   name: string;
   contact: string;
@@ -609,39 +663,26 @@ export type ContactMessage = {
   createdAt: string;
 };
 
-function ensureMessagesTable() {
-  getDb().exec(`
-    CREATE TABLE IF NOT EXISTS messages (
-      id INTEGER PRIMARY KEY AUTOINCREMENT,
-      name TEXT NOT NULL,
-      contact TEXT NOT NULL,
-      message TEXT NOT NULL,
-      created_at TEXT NOT NULL DEFAULT (datetime('now'))
-    );
-  `);
-}
-
-export function saveMessage(name: string, contact: string, message: string) {
-  ensureMessagesTable();
+export function saveMessage(name: string, contact: string, message: string, referral: Referral) {
   getDb()
-    .prepare("INSERT INTO messages (name, contact, message) VALUES (?, ?, ?)")
-    .run(name, contact, message);
+    .prepare("INSERT INTO messages (name, contact, message, referral, referred_at) VALUES (?, ?, ?, ?, ?)")
+    .run(name, contact, message, referral.source, referral.referredAt);
 }
 
-export function listMessages(): ContactMessage[] {
-  ensureMessagesTable();
+export function listMessages(days: number | null = null, apexOnly = false): ContactMessage[] {
+  const filter = apexOnly ? referralFilter(days) : { sql: "", args: [] };
   return (
     getDb()
       .prepare(
-        `SELECT id, name, contact, message, created_at AS createdAt
-         FROM messages ORDER BY created_at DESC LIMIT 200`,
+        `SELECT id, name, contact, message, created_at AS createdAt,
+                referral, referred_at AS referredAt
+         FROM messages ${filter.sql} ORDER BY created_at DESC LIMIT 200`,
       )
-      .all() as ContactMessage[]
+      .all(...filter.args) as ContactMessage[]
   ).map((r) => ({ ...r })); // node:sqlite rows have null prototypes
 }
 
 export function deleteMessage(id: number) {
-  ensureMessagesTable();
   getDb().prepare("DELETE FROM messages WHERE id = ?").run(id);
 }
 
