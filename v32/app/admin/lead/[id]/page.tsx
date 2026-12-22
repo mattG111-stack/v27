@@ -4,6 +4,7 @@ import { Logo } from "@/components/icons";
 import LogoutButton from "@/components/LogoutButton";
 import LeadActions from "@/components/LeadActions";
 import { PHOTO_SLOTS } from "@/lib/content";
+import { sourceLabel } from "@/lib/referral";
 import { getAdminSession, isAdmin } from "@/lib/auth";
 import { getLead, listUsers } from "@/lib/db";
 import { signFile } from "@/lib/sign";
@@ -86,6 +87,14 @@ export default async function LeadPage({
               <div className="text-[12px] font-bold tracking-[.1em] uppercase text-muted mb-2">
                 Lead · {lead.createdAt} UTC
               </div>
+              {admin && (
+                <div className="font-semibold text-accent mb-3 text-[14px]">
+                  {sourceLabel(lead.referral)}
+                  {lead.referredAt && ` · Visited ${new Date(lead.referredAt).toLocaleString("en-NZ", {
+                    timeZone: "Pacific/Auckland", dateStyle: "medium", timeStyle: "short",
+                  })} NZ time`}
+                </div>
+              )}
               <h1 className="font-display font-extrabold text-[clamp(26px,4vw,36px)] tracking-[-.02em] text-ink-2 m-0 leading-[1.1]">
                 {vehTitle}
               </h1>

@@ -21,6 +21,7 @@ import type { Vehicle } from "@/lib/content";
 
 export type LeadEmail = {
   leadId: string;
+  sourceLabel: string;
   plate: string;
   vehicle: Vehicle | null;
   name: string;
@@ -69,6 +70,7 @@ export async function sendLeadEmail(lead: LeadEmail): Promise<boolean> {
     <h2 style="color:#0F1720;margin:0 0 4px">New inquiry — ${lead.name} · ${lead.plate}</h2>
     <p style="color:#5A6B7A;margin:0 0 16px">Call today: <b style="color:#1A5BE8">${lead.phone}</b></p>
     <table style="border-collapse:collapse">
+      ${row("Lead source", lead.sourceLabel)}
       ${row("Plate", lead.plate)}
       ${row("Vehicle", vehicleLine)}
       ${row("Odometer", km)}

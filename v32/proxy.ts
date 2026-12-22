@@ -1,17 +1,20 @@
-import { NextResponse } from "next/server";
+import { NextRequest, NextResponse } from "next/server";
+import { landingSource, REFERRAL_COOKIE, REFERRAL_SECONDS } from "@/lib/referral";
 
-/**
- * Deliberately does nothing.
- *
- * An earlier version of this project used proxy.ts to guard /admin with a
- * password check. GitHub's drag-and-drop upload can only ADD or REPLACE
- * files — it can't delete — so this harmless version exists purely to
- * overwrite the old one on upload.
- *
- * All admin protection now lives in app/admin/(dash)/layout.tsx (page
- * access) and the /api/admin/* routes (API access), backed by the login
- * system in lib/auth.ts.
- */
-export function proxy() {
-  return NextResponse.next();
+export const config = {
+  matcher: ["/", "/guides/:path*", "/sell-my/:path*", "/sell-my-car/:path*",
+    "/beat-my-trade-in", "/trade-in-price", "/car-auctions-vs-selling-direct", "/terms"],
+};
+
+export function proxy(req: NextRequest) {
+  const response = NextResponse.next();
+  const source = req.method === "GET" && landingSource(new URL(req.url), req.headers);
+  if (source) {
+    response.cookies.set(REFERRAL_COOKIE, `${source}.${Date.now()}`, {
+      maxAge: REFERRAL_SECONDS, sameSite: "lax", httpOnly: true,
+      path: "/", secure: process.env.NODE_ENV === "production",
+    });
+    response.headers.set("Cache-Control", "private, no-store");
+  }
+  return response;
 }

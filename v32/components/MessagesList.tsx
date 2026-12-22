@@ -1,38 +1,41 @@
 "use client";
 
-import { useState } from "react";
+import { useRouter } from "next/navigation";
+import { sourceLabel } from "@/lib/referral";
 import type { ContactMessage } from "@/lib/db";
 
 /** Contact messages card on the dashboard (admins). */
 export default function MessagesList({
   initialMessages,
+  apexOnly,
 }: {
   initialMessages: ContactMessage[];
+  apexOnly: boolean;
 }) {
-  const [messages, setMessages] = useState(initialMessages);
+  const router = useRouter();
+  const messages = initialMessages;
 
   const remove = async (m: ContactMessage) => {
     if (!window.confirm(`Delete the message from ${m.name}?`)) return;
     const res = await fetch(`/api/admin/messages/${m.id}`, {
       method: "DELETE",
     });
-    if (res.ok) setMessages((cur) => cur.filter((x) => x.id !== m.id));
+    if (res.ok) router.refresh();
   };
 
   return (
     <div className="bg-white border border-line rounded-[22px] p-7 mb-8">
       <div className="flex flex-wrap items-baseline justify-between gap-2 mb-4">
         <h2 className="font-display font-extrabold text-[20px] text-ink-2 m-0 tracking-[-.01em]">
-          Messages
+          {apexOnly ? "Apex Hub messages" : "Messages"}
         </h2>
         <span className="text-[13px] text-muted font-medium">
-          from the site&apos;s Contact form
+          {apexOnly ? "Selected period" : "All time"} · Contact form
         </span>
       </div>
       {messages.length === 0 ? (
         <p className="text-body-2 text-[14.5px] m-0">
-          No messages yet — anything sent through the Contact form on your
-          site shows up here.
+          {apexOnly ? "No Apex Hub messages in this period." : "No messages yet."}
         </p>
       ) : (
         messages.map((m) => (
@@ -42,6 +45,9 @@ export default function MessagesList({
           >
             <div className="flex flex-wrap items-baseline justify-between gap-2 mb-1">
               <span>
+                <span className="block text-[13px] font-bold text-accent">
+                  {sourceLabel(m.referral)}
+                </span>
                 <b className="text-[14.5px] text-ink-3">{m.name}</b>{" "}
                 {m.contact.includes("@") ? (
                   <a
